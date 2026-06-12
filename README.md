@@ -1,5 +1,7 @@
 # mcap-lancedb
 
+[![tests](https://github.com/lancedb/mcap-lancedb/actions/workflows/tests.yml/badge.svg)](https://github.com/lancedb/mcap-lancedb/actions/workflows/tests.yml)
+
 Ingest MCAP and ROS bag files into a [LanceDB](https://lancedb.com) wide-table dataset.
 
 ```bash
@@ -76,3 +78,19 @@ existing blob column (A→C) buys ~10× on the fetch path; switching to inline
 PIL decode dominates — a floor, not the GPU number. On CUDA, NVJPEG collapses
 decode and the fetch edge re-dominates; run with `--device cuda` to measure it
 on your hardware.
+
+## Development
+
+```bash
+uv sync --extra dev
+uv run ruff check src tests
+uv run pytest -q
+uv build
+uv run twine check dist/*
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the repo layout and release checklist.
+
+## License
+
+Apache 2.0.

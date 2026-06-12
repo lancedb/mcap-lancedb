@@ -14,9 +14,12 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
     "Topic :: Database",
 ]
@@ -40,7 +43,27 @@ all = [
 ]
 torch = ["torch>=2.0", "torchvision>=0.15", "pillow>=10.0"]
 cli = ["typer>=0.12", "rich>=13.0", "tqdm>=4.66"]
-dev = ["pytest>=8.0", "pytest-cov", "ruff", "mypy"]
+test = [
+    "pytest>=8.0",
+    "pytest-cov",
+    "pytest-timeout>=2.4",
+    "mcap-ros2-support>=0.5",
+    "typer>=0.12",
+    "rich>=13.0",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov",
+    "pytest-timeout>=2.4",
+    "mcap-ros2-support>=0.5",
+    "typer>=0.12",
+    "rich>=13.0",
+    "tqdm>=4.66",
+    "ruff",
+    "mypy",
+    "build>=1.2",
+    "twine>=5.1",
+]
 
 [project.scripts]
 mcap-lancedb = "mcap_lancedb._cli:app"
