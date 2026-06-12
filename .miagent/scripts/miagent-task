@@ -1,0 +1,754 @@
+#!/bin/sh
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/miagent-task-lib.sh"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  .miagent/scripts/miagent-task start "<description>" [--agent <name>] [--backend <name>] [--model <name>] [--role <name>] [--no-open]
+  .miagent/scripts/miagent-task resume <slug>
+  .miagent/scripts/miagent-task open <slug>
+  .miagent/scripts/miagent-task list
+  .miagent/scripts/miagent-task status <slug>
+  .miagent/scripts/miagent-task handoff [<slug>] [--agent <name>] [--backend <name>] [--model <name>] [--clear-model] [--role <name>] [--awaiting <name>] [--clear-awaiting] [--summary <text>] [--next <text>] [--phase <value>] [--needs-human yes|no]
+  .miagent/scripts/miagent-task finish [--force-deps] [<slug>]
+  .miagent/scripts/miagent-task decide "<title>"
+  .miagent/scripts/miagent-task clean <slug> [--force]
+EOF
+}
+
+ensure_initialized() {
+  root=$(miagent_repo_root)
+  [ -f "$root/.miagent.yaml" ] || miagent_die "miagent-task: missing .miagent.yaml; initialize the repo first"
+}
+
+cmd_start() {
+  ensure_initialized
+  [ $# -ge 1 ] || miagent_die "miagent-task: start requires a description"
+  no_open=0
+  description=
+  agent_name=${MIAGENT_AGENT:-$(miagent_default_agent)}
+  backend_name=${MIAGENT_BACKEND:-$(miagent_default_backend)}
+  model_name=${MIAGENT_MODEL:-}
+  role_name=${MIAGENT_ROLE:-$(miagent_default_role)}
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-open)
+        no_open=1
+        ;;
+      --agent)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --agent requires a value"
+        agent_name=$1
+        ;;
+      --agent=*)
+        agent_name=${1#--agent=}
+        ;;
+      --backend)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --backend requires a value"
+        backend_name=$1
+        ;;
+      --backend=*)
+        backend_name=${1#--backend=}
+        ;;
+      --model)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --model requires a value"
+        model_name=$1
+        ;;
+      --model=*)
+        model_name=${1#--model=}
+        ;;
+      --role)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --role requires a value"
+        role_name=$1
+        ;;
+      --role=*)
+        role_name=${1#--role=}
+        ;;
+      --*)
+        miagent_die "miagent-task: unknown flag: $1"
+        ;;
+      *)
+        if [ -z "${description:-}" ]; then
+          description=$1
+        else
+          description="$description $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+  [ -n "${description:-}" ] || miagent_die "miagent-task: start requires a description"
+
+  root=$(miagent_repo_root)
+  git rev-parse --verify HEAD >/dev/null 2>&1 || miagent_die "miagent-task: cannot create a worktree before the repo has an initial commit; commit the seeded baseline first"
+
+  slug=$(miagent_find_unique_slug "$root" "$description")
+  branch=$(miagent_branch_name "$slug")
+  worktree=$(miagent_worktree_base "$root")/$slug
+  created=$(miagent_now_utc)
+  today=$(miagent_today_utc)
+  human_owner=$(git config --get user.name 2>/dev/null || printf '%s' "${USER:-unknown}")
+  role_name=$(printf '%s' "$role_name" | tr '[:upper:]' '[:lower:]')
+  awaiting_name=
+  [ -n "${agent_name:-}" ] || miagent_die "miagent-task: agent name cannot be empty"
+  [ -n "${backend_name:-}" ] || miagent_die "miagent-task: backend name cannot be empty"
+  [ -n "${role_name:-}" ] || miagent_die "miagent-task: role name cannot be empty"
+  miagent_coordination_token_valid "$role_name" || miagent_die "miagent-task: role must use lowercase letters, numbers, or hyphens"
+  seed_version=$(miagent_generator_version "$root")
+
+  mkdir -p "$(dirname "$worktree")"
+  git worktree add -b "$branch" "$worktree" HEAD >/dev/null
+
+  record_dir=$(miagent_task_dir "$worktree")
+  mkdir -p "$record_dir"
+  record=$record_dir/$today-$slug.md
+  worktree_rel=$(miagent_repo_relpath "$root" "$worktree")
+  {
+    printf '# Task: %s\n\n' "$description"
+    printf '%s\n' "- Slug: $slug"
+    printf '%s\n' "- Status: active"
+    printf '%s\n' "- Created: $created"
+    printf '%s\n' "- Finished:"
+    printf '%s\n' "- Human owner: $human_owner"
+    printf '%s\n' "- Agent: $agent_name"
+    printf '%s\n' "- Backend: $backend_name"
+    printf '%s\n' "- Seed Version: $seed_version"
+    if [ -n "${model_name:-}" ]; then
+      printf '%s\n' "- Model: $model_name"
+    fi
+    printf '%s\n' "- Role: $role_name"
+    printf '%s\n' "- Awaiting: $awaiting_name"
+    printf '%s\n' "- Branch: $branch"
+    printf '%s\n' "- Worktree: $worktree_rel"
+    printf '%s\n' "- Phase: queued"
+    printf '%s\n' "- Needs Human: no"
+    printf '%s\n' "- Summary: task created"
+    printf '%s\n' "- Next: update intent, then begin work"
+    printf '\n## Intent\n'
+    miagent_placeholder_for_section "Intent"
+    printf '\n## Dependencies\nnone\n'
+    printf '\n## Inputs Consulted\n'
+    miagent_placeholder_for_section "Inputs Consulted"
+    printf '\n## Skills\n'
+    miagent_placeholder_for_section "Skills"
+    printf '\n## Work Performed\n'
+    miagent_placeholder_for_section "Work Performed"
+    printf '\n## Files Changed\n'
+    miagent_placeholder_for_section "Files Changed"
+    printf '\n## Decisions Made\n'
+    miagent_placeholder_for_section "Decisions Made"
+    printf '\n## Verification\n'
+    printf 'Status: not-run\nReason: task started; no verification yet\n\n'
+    miagent_placeholder_for_section "Verification"
+    printf '\n## Open Questions / Risks\n'
+    miagent_placeholder_for_section "Open Questions / Risks"
+    printf '\n## Final Disposition\n'
+    miagent_placeholder_for_section "Final Disposition"
+    printf '\n## Related Records\n'
+    miagent_placeholder_for_section "Related Records"
+  } >"$record"
+  miagent_sync_backend_env_from_record "$root" "$record"
+
+  if [ "$no_open" -eq 0 ]; then
+    miagent_open_in_editor "$worktree"
+  fi
+
+  printf 'slug: %s\n' "$slug"
+  printf 'branch: %s\n' "$branch"
+  printf 'worktree: %s\n' "$worktree"
+  printf 'task-record: %s\n' "$record"
+}
+
+cmd_resume() {
+  ensure_initialized
+  [ $# -eq 1 ] || miagent_die "miagent-task: resume requires a slug"
+  root=$(miagent_repo_root)
+  record=$(miagent_find_task_record_across_worktrees "$root" "$1" || true)
+  [ -n "$record" ] || miagent_die "miagent-task: no task record found for slug '$1'"
+  worktree=$(miagent_resolve_worktree_path "$root" "$record" || true)
+  [ -n "$worktree" ] || miagent_die "miagent-task: could not resolve worktree for slug '$1'"
+  [ -d "$worktree" ] || miagent_die "miagent-task: worktree does not exist: $worktree"
+  miagent_open_in_editor "$worktree"
+  printf '%s\n' "$worktree"
+}
+
+cmd_list() {
+  ensure_initialized
+  root=$(miagent_repo_root)
+  task_dir=$(miagent_task_dir "$root")
+  now_epoch=$(date +%s)
+  seen=$(mktemp)
+  printf 'slug\tstatus\tbranch\tlast-updated\tactor/backend/model\trole/awaiting\tverification\tdecisions\n'
+  list_files() {
+    if [ -d "$task_dir" ]; then
+      find "$task_dir" -type f -name '*.md' ! -name 'README.md' | sort
+    fi
+    miagent_each_worktree_path | while IFS= read -r worktree; do
+      [ "$worktree" = "$root" ] && continue
+      other_task_dir=$(miagent_task_dir "$worktree")
+      [ -d "$other_task_dir" ] || continue
+      find "$other_task_dir" -type f -name '*.md' ! -name 'README.md' | sort
+    done
+  }
+
+  list_files | while IFS= read -r file; do
+    slug=$(miagent_metadata_value "$file" "Slug" || true)
+    if [ -z "$slug" ]; then
+      continue
+    fi
+    if grep -Fxq "$slug" "$seen"; then
+      continue
+    fi
+    printf '%s\n' "$slug" >>"$seen"
+    status=$(miagent_metadata_value "$file" "Status" || true)
+    branch=$(miagent_metadata_value "$file" "Branch" || true)
+    agent=$(miagent_metadata_value "$file" "Agent" || true)
+    backend=$(miagent_metadata_value "$file" "Backend" || true)
+    model=$(miagent_metadata_value "$file" "Model" || true)
+    role=$(miagent_metadata_value "$file" "Role" || true)
+    awaiting=$(miagent_metadata_value "$file" "Awaiting" || true)
+    finished=$(miagent_metadata_value "$file" "Finished" || true)
+    verification=$(miagent_verification_status "$file")
+    related_records=$(miagent_decision_count_for_record "$file")
+    mtime=$(miagent_file_mtime_epoch "$file")
+    updated=$(miagent_format_epoch_utc "$mtime")
+    actor_backend_model=$(miagent_actor_backend_model "$agent" "$backend" "$model")
+    role_awaiting=$(miagent_role_awaiting "$role" "$awaiting")
+
+    status_suffix=
+    if issue=$(miagent_record_issue "$file" || true) && [ -n "$issue" ]; then
+      status_suffix=' [malformed]'
+    elif [ -z "$finished" ] && [ $((now_epoch - mtime)) -gt 1209600 ]; then
+      status_suffix=' [stale]'
+    fi
+
+    printf '%s\t%s%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$slug" \
+      "$status" \
+      "$status_suffix" \
+      "$branch" \
+      "$updated" \
+      "$actor_backend_model" \
+      "$role_awaiting" \
+      "$verification" \
+      "$related_records"
+  done
+  rm -f "$seen"
+}
+
+cmd_status() {
+  ensure_initialized
+  [ $# -eq 1 ] || miagent_die "miagent-task: status requires a slug"
+  root=$(miagent_repo_root)
+  record=$(miagent_find_task_record_across_worktrees "$root" "$1" || true)
+  [ -n "$record" ] || miagent_die "miagent-task: no task record found for slug '$1'"
+
+  intent=$(miagent_section_body "$record" "Intent" | miagent_trim_stream)
+  worktree=$(miagent_resolve_worktree_path "$root" "$record" || true)
+  branch=$(miagent_metadata_value "$record" "Branch" || true)
+  agent=$(miagent_metadata_value "$record" "Agent" || true)
+  backend=$(miagent_metadata_value "$record" "Backend" || true)
+  model=$(miagent_metadata_value "$record" "Model" || true)
+  role=$(miagent_metadata_value "$record" "Role" || true)
+  awaiting=$(miagent_metadata_value "$record" "Awaiting" || true)
+  verification=$(miagent_verification_status "$record")
+  open_questions=$(miagent_section_body "$record" "Open Questions / Risks" | miagent_count_nonblank_lines)
+  files_changed=$(miagent_section_body "$record" "Files Changed" | miagent_trim_stream)
+
+  printf 'Intent:\n%s\n\n' "${intent:-<empty>}"
+  printf 'Worktree: %s\n' "$worktree"
+  printf 'Branch: %s\n' "$branch"
+  printf 'Agent: %s\n' "${agent:-<empty>}"
+  printf 'Backend: %s\n' "${backend:-<empty>}"
+  printf 'Model: %s\n' "${model:-<unset>}"
+  printf 'Role: %s\n' "$(miagent_resolve_role "$role")"
+  printf 'Awaiting: %s\n' "$(miagent_display_awaiting "$awaiting")"
+  printf 'Verification: %s\n' "$verification"
+  printf 'Open questions: %s\n' "$open_questions"
+  printf 'Task record: %s\n\n' "$record"
+
+  printf 'Current git status:\n'
+  if [ -n "$worktree" ] && [ -d "$worktree/.git" -o -f "$worktree/.git" ]; then
+    git -C "$worktree" status --short --branch || true
+  else
+    printf 'worktree missing\n'
+  fi
+  printf '\nLast 3 commits:\n'
+  if [ -n "$worktree" ] && [ -d "$worktree/.git" -o -f "$worktree/.git" ]; then
+    git -C "$worktree" log --oneline -3 2>/dev/null || printf 'no commits\n'
+  else
+    printf 'worktree missing\n'
+  fi
+  printf '\nFiles Changed section:\n%s\n' "${files_changed:-<empty>}"
+}
+
+cmd_handoff() {
+  ensure_initialized
+  root=$(miagent_repo_root)
+
+  slug=
+  agent_set=0
+  backend_set=0
+  model_set=0
+  clear_model=0
+  role_set=0
+  awaiting_set=0
+  clear_awaiting=0
+  summary_set=0
+  next_set=0
+  phase_set=0
+  needs_human_set=0
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --agent requires a value"
+        agent_name=$1
+        agent_set=1
+        ;;
+      --agent=*)
+        agent_name=${1#--agent=}
+        agent_set=1
+        ;;
+      --backend)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --backend requires a value"
+        backend_name=$1
+        backend_set=1
+        ;;
+      --backend=*)
+        backend_name=${1#--backend=}
+        backend_set=1
+        ;;
+      --model)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --model requires a value"
+        model_name=$1
+        model_set=1
+        clear_model=0
+        ;;
+      --model=*)
+        model_name=${1#--model=}
+        model_set=1
+        clear_model=0
+        ;;
+      --clear-model)
+        clear_model=1
+        model_set=0
+        ;;
+      --role)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --role requires a value"
+        role_name=$1
+        role_set=1
+        ;;
+      --role=*)
+        role_name=${1#--role=}
+        role_set=1
+        ;;
+      --awaiting)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --awaiting requires a value"
+        awaiting_name=$1
+        awaiting_set=1
+        clear_awaiting=0
+        ;;
+      --awaiting=*)
+        awaiting_name=${1#--awaiting=}
+        awaiting_set=1
+        clear_awaiting=0
+        ;;
+      --clear-awaiting)
+        clear_awaiting=1
+        awaiting_set=0
+        ;;
+      --summary)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --summary requires a value"
+        summary=$1
+        summary_set=1
+        ;;
+      --summary=*)
+        summary=${1#--summary=}
+        summary_set=1
+        ;;
+      --next)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --next requires a value"
+        next_value=$1
+        next_set=1
+        ;;
+      --next=*)
+        next_value=${1#--next=}
+        next_set=1
+        ;;
+      --phase)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --phase requires a value"
+        phase=$1
+        phase_set=1
+        ;;
+      --phase=*)
+        phase=${1#--phase=}
+        phase_set=1
+        ;;
+      --needs-human)
+        shift
+        [ $# -gt 0 ] || miagent_die "miagent-task: --needs-human requires yes or no"
+        needs_human=$1
+        needs_human_set=1
+        ;;
+      --needs-human=*)
+        needs_human=${1#--needs-human=}
+        needs_human_set=1
+        ;;
+      --*)
+        miagent_die "miagent-task: unknown flag: $1"
+        ;;
+      *)
+        if [ -n "${slug:-}" ]; then
+          miagent_die "miagent-task: handoff accepts at most one slug"
+        fi
+        slug=$1
+        ;;
+    esac
+    shift
+  done
+
+  if [ -n "${slug:-}" ]; then
+    record=$(miagent_find_task_record_across_worktrees "$root" "$slug" || true)
+  else
+    record=$(miagent_current_task_record "$root" "$(pwd)" || true)
+  fi
+  [ -n "${record:-}" ] || miagent_die "miagent-task: could not infer the active task record; pass an explicit slug"
+  [ -f "$record" ] || miagent_die "miagent-task: task record not found"
+
+  status=$(miagent_metadata_value "$record" "Status" || true)
+  case "$status" in
+    finished|abandoned)
+      miagent_die "miagent-task: refusing to handoff a task with status '$status'"
+      ;;
+  esac
+
+  if [ "$role_set" -eq 0 ] &&
+    [ "$agent_set" -eq 0 ] &&
+    [ "$backend_set" -eq 0 ] &&
+    [ "$model_set" -eq 0 ] &&
+    [ "$clear_model" -eq 0 ] &&
+    [ "$awaiting_set" -eq 0 ] &&
+    [ "$clear_awaiting" -eq 0 ] &&
+    [ "$summary_set" -eq 0 ] &&
+    [ "$next_set" -eq 0 ] &&
+    [ "$phase_set" -eq 0 ] &&
+    [ "$needs_human_set" -eq 0 ]; then
+    miagent_die "miagent-task: handoff requires at least one field update"
+  fi
+
+  if [ "$role_set" -eq 1 ]; then
+    role_name=$(printf '%s' "$role_name" | tr '[:upper:]' '[:lower:]')
+    [ -n "${role_name:-}" ] || miagent_die "miagent-task: role name cannot be empty"
+    miagent_coordination_token_valid "$role_name" || miagent_die "miagent-task: role must use lowercase letters, numbers, or hyphens"
+    miagent_update_metadata_field "$record" "Role" "$role_name"
+  fi
+
+  if [ "$awaiting_set" -eq 1 ]; then
+    awaiting_name=$(printf '%s' "$awaiting_name" | tr '[:upper:]' '[:lower:]')
+    if [ -n "${awaiting_name:-}" ] && ! miagent_coordination_token_valid "$awaiting_name"; then
+      miagent_die "miagent-task: awaiting must use lowercase letters, numbers, or hyphens"
+    fi
+    miagent_update_metadata_field "$record" "Awaiting" "$awaiting_name"
+  elif [ "$clear_awaiting" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Awaiting" ""
+  fi
+
+  if [ "$agent_set" -eq 1 ]; then
+    [ -n "${agent_name:-}" ] || miagent_die "miagent-task: agent name cannot be empty"
+    miagent_update_metadata_field "$record" "Agent" "$agent_name"
+  fi
+  if [ "$backend_set" -eq 1 ]; then
+    [ -n "${backend_name:-}" ] || miagent_die "miagent-task: backend name cannot be empty"
+    miagent_update_metadata_field "$record" "Backend" "$backend_name"
+  fi
+  if [ "$model_set" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Model" "$model_name"
+  elif [ "$clear_model" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Model" ""
+  fi
+  if [ "$summary_set" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Summary" "$summary"
+  fi
+  if [ "$next_set" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Next" "$next_value"
+  fi
+  if [ "$phase_set" -eq 1 ]; then
+    miagent_update_metadata_field "$record" "Phase" "$phase"
+  fi
+  if [ "$needs_human_set" -eq 1 ]; then
+    case "$needs_human" in
+      yes|no) ;;
+      *) miagent_die "miagent-task: --needs-human must be 'yes' or 'no'" ;;
+    esac
+    miagent_update_metadata_field "$record" "Needs Human" "$needs_human"
+  fi
+
+  miagent_sync_backend_env_from_record "$root" "$record"
+
+  slug=$(miagent_metadata_value "$record" "Slug" || true)
+  printf 'handoff: %s\n' "$slug"
+  printf 'task-record: %s\n' "$record"
+}
+
+cmd_finish() {
+  ensure_initialized
+  root=$(miagent_repo_root)
+  force_deps=0
+  slug=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force-deps)
+        force_deps=1
+        ;;
+      -*)
+        miagent_die "miagent-task: unknown flag: $1"
+        ;;
+      *)
+        if [ -n "${slug:-}" ]; then
+          miagent_die "miagent-task: finish accepts at most one slug"
+        fi
+        slug=$1
+        ;;
+    esac
+    shift
+  done
+  if [ -n "${slug:-}" ]; then
+    record=$(miagent_find_task_record_across_worktrees "$root" "$slug" || true)
+  else
+    record=$(miagent_current_task_record "$root" "$(pwd)" || true)
+  fi
+  [ -n "${record:-}" ] || miagent_die "miagent-task: could not infer the active task record; pass an explicit slug"
+  [ -f "$record" ] || miagent_die "miagent-task: task record not found"
+
+  task_root=$(miagent_resolve_worktree_path "$root" "$record" || true)
+  if [ -z "${task_root:-}" ] || [ ! -d "$task_root" ]; then
+    task_root=$root
+  fi
+
+  miagent_validate_required_sections "$record"
+  if ! unresolved_dependencies=$(miagent_unresolved_dependencies "$root" "$record"); then
+    miagent_die "miagent-task: $unresolved_dependencies"
+  fi
+  if [ -n "${unresolved_dependencies:-}" ]; then
+    if [ "$force_deps" -ne 1 ]; then
+      miagent_die "miagent-task: unresolved dependencies prevent finish:
+$unresolved_dependencies
+rerun with --force-deps to override"
+    fi
+    printf 'miagent-task: warning: finishing with unresolved dependencies\n%s\n' "$unresolved_dependencies" >&2
+  fi
+  finished=$(miagent_metadata_value "$record" "Finished" || true)
+  if [ -z "$finished" ]; then
+    miagent_update_metadata_field "$record" "Finished" "$(miagent_now_utc)"
+  fi
+  miagent_update_metadata_field "$record" "Status" "finished"
+  final_disposition=$(miagent_final_disposition_kind "$record" || true)
+  case "$final_disposition" in
+    abandoned)
+      miagent_update_metadata_field "$record" "Awaiting" ""
+      ;;
+    *)
+      miagent_update_metadata_field "$record" "Awaiting" "integrator"
+      ;;
+  esac
+  task_root=$(miagent_resolve_worktree_path "$root" "$record" || true)
+  if [ -z "${task_root:-}" ] || [ ! -d "$task_root" ]; then
+    task_root=$root
+  fi
+  if [ "$(miagent_repo_tier "$task_root")" -ge 2 ]; then
+    miagent_upsert_worklog_row "$task_root" "$record"
+  fi
+
+  if git -C "$task_root" diff --name-only --diff-filter=U | grep -q .; then
+    miagent_die "miagent-task: cannot finish with unresolved merge conflicts in $task_root"
+  fi
+
+  git -C "$task_root" add -A
+  commit_message="miagent finish: $(miagent_metadata_value "$record" "Slug" || true)"
+  commit_sha=
+  if ! git -C "$task_root" diff --cached --quiet --exit-code; then
+    git -C "$task_root" commit -q -m "$commit_message"
+    commit_sha=$(git -C "$task_root" rev-parse --short HEAD)
+  fi
+
+  slug=$(miagent_metadata_value "$record" "Slug" || true)
+  printf 'finished: %s\n' "$slug"
+  printf 'task-record: %s\n' "$record"
+  if [ -n "${commit_sha:-}" ]; then
+    printf 'commit: %s\n' "$commit_sha"
+  fi
+}
+
+cmd_decide() {
+  ensure_initialized
+  [ $# -ge 1 ] || miagent_die "miagent-task: decide requires a title"
+
+  title=
+  while [ $# -gt 0 ]; do
+    if [ -z "${title:-}" ]; then
+      title=$1
+    else
+      title="$title $1"
+    fi
+    shift
+  done
+  [ -n "${title:-}" ] || miagent_die "miagent-task: decide requires a title"
+
+  root=$(miagent_repo_root)
+  miagent_require_tier_at_least "$root" 2
+
+  record=$(miagent_current_task_record "$root" "$(pwd)" || true)
+  [ -n "${record:-}" ] || miagent_die "miagent-task: could not infer the active task record for this worktree"
+
+  decision_prefix=$(miagent_next_decision_prefix)
+  decision_slug=$(miagent_slugify "$title")
+  decision_relpath=.miagent/decisions/$decision_prefix-$decision_slug.md
+  decision_path=$root/$decision_relpath
+  task_relpath=$(miagent_task_record_relpath "$root" "$record")
+  seed_version=$(miagent_generator_version "$root")
+
+  cat >"$decision_path" <<EOF
+# Decision: $title
+
+- Seed Version: $seed_version
+
+## Status
+accepted
+
+## Context
+<what problem or pressure led to this decision>
+
+## Decision
+<what was chosen>
+
+## Consequences
+<what this changes or trades off>
+
+## Related Task Record
+$task_relpath
+EOF
+
+  miagent_append_section_line "$record" "Related Records" "$decision_relpath"
+
+  printf 'decision: %s\n' "$decision_relpath"
+  printf 'task-record: %s\n' "$record"
+}
+
+cmd_clean() {
+  ensure_initialized
+  force=0
+  slug=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force=1 ;;
+      -*) miagent_die "miagent-task: unknown flag: $1" ;;
+      *)
+        if [ -z "$slug" ]; then
+          slug=$1
+        else
+          miagent_die "miagent-task: clean accepts a single slug"
+        fi
+        ;;
+    esac
+    shift
+  done
+  [ -n "$slug" ] || miagent_die "miagent-task: clean requires a slug"
+
+  root=$(miagent_repo_root)
+  record=$(miagent_find_task_record_across_worktrees "$root" "$slug" || true)
+  [ -n "$record" ] || miagent_die "miagent-task: no task record found for slug '$slug'"
+
+  branch=$(miagent_metadata_value "$record" "Branch" || true)
+  [ -n "$branch" ] || branch=$(miagent_branch_name "$slug")
+  status=$(miagent_metadata_value "$record" "Status" || true)
+  final_disposition=$(miagent_final_disposition_kind "$record" || true)
+  worktree=$(miagent_worktree_for_branch "$root" "$branch")
+
+  current_pwd=$(pwd)
+  if [ -n "$worktree" ]; then
+    case "$current_pwd" in
+      "$worktree" | "$worktree"/*)
+        miagent_die "miagent-task: refusing to clean the worktree you are currently in; cd elsewhere first"
+        ;;
+    esac
+  fi
+
+  if [ "$force" -ne 1 ] && [ "$status" != "finished" ] && [ "$status" != "abandoned" ]; then
+    miagent_die "miagent-task: refusing to clean task with status '${status:-unknown}'; finish first or pass --force"
+  fi
+
+  if [ "$force" -ne 1 ] && git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+    integration_ref=$(miagent_integration_base_ref "$root")
+    if [ "$status" = "finished" ] && [ "$final_disposition" != "abandoned" ] &&
+      ! miagent_branch_is_merged_into_ref "$root" "$branch" "$integration_ref"; then
+      miagent_die "miagent-task: refusing to clean finished work on '$branch' before it is merged into main or explicitly abandoned; pass --force to override"
+    fi
+  fi
+
+  if [ -n "$worktree" ] && [ -d "$worktree" ]; then
+    if [ "$force" -eq 1 ]; then
+      git -C "$root" worktree remove --force "$worktree"
+    else
+      git -C "$root" worktree remove "$worktree" 2>/dev/null ||
+        miagent_die "miagent-task: worktree is dirty or busy: $worktree (commit/discard changes or pass --force)"
+    fi
+    printf 'removed worktree: %s\n' "$worktree"
+  else
+    git -C "$root" worktree prune
+  fi
+
+  if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+    if [ "$force" -eq 1 ] || [ "$status" = "abandoned" ] || [ "$final_disposition" = "abandoned" ]; then
+      git -C "$root" branch -D "$branch" >/dev/null
+    else
+      git -C "$root" branch -D "$branch" >/dev/null
+    fi
+    printf 'deleted branch: %s\n' "$branch"
+  fi
+
+  printf 'cleaned: %s\n' "$slug"
+}
+
+main() {
+  [ $# -ge 1 ] || {
+    usage
+    exit 1
+  }
+
+  command=$1
+  shift
+
+  case "$command" in
+    start) cmd_start "$@" ;;
+    resume | open) cmd_resume "$@" ;;
+    list) cmd_list "$@" ;;
+    status) cmd_status "$@" ;;
+    handoff) cmd_handoff "$@" ;;
+    finish) cmd_finish "$@" ;;
+    decide) cmd_decide "$@" ;;
+    clean) cmd_clean "$@" ;;
+    *)
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,1 @@
+Read `AGENTS.md` first. It is the source of truth for workflow, task records, and handoffs in this repo. Any role-specific prompt under `.miagent/prompts/` supplements that contract; it does not replace it.

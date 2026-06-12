@@ -14,3 +14,7 @@ venv/
 .env
 .env.*
 *.lance/
+
+.miagent-worktrees/
+
+.miagent/backend.env
