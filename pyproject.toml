@@ -1,0 +1,68 @@
+[project]
+name = "mcap-lancedb"
+version = "0.1.0"
+description = "Ingest MCAP/ROS bag files into a LanceDB wide-table dataset — the bridge between your robot's sensor logs and ML-ready data lakes"
+authors = [
+    { name = "LanceDB", email = "engineering@lancedb.com" }
+]
+requires-python = ">=3.11"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["mcap", "ros", "robotics", "lancedb", "lance", "dataset", "autonomous-vehicles"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Database",
+]
+dependencies = [
+    "lancedb>=0.33",
+    "pylance>=7.0",
+    "pyarrow>=18.0",
+    "mcap>=1.2",
+    "numpy>=1.24",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+ros1 = ["mcap-ros1-support>=0.7"]
+ros2 = ["mcap-ros2-support>=0.5"]
+protobuf = ["mcap-protobuf-support>=0.5"]
+all = [
+    "mcap-ros1-support>=0.7",
+    "mcap-ros2-support>=0.5",
+    "mcap-protobuf-support>=0.5",
+]
+torch = ["torch>=2.0", "torchvision>=0.15", "pillow>=10.0"]
+cli = ["typer>=0.12", "rich>=13.0", "tqdm>=4.66"]
+dev = ["pytest>=8.0", "pytest-cov", "ruff", "mypy"]
+
+[project.scripts]
+mcap-lancedb = "mcap_lancedb._cli:app"
+
+[project.urls]
+Homepage = "https://github.com/lancedb/mcap-lancedb"
+Repository = "https://github.com/lancedb/mcap-lancedb"
+Issues = "https://github.com/lancedb/mcap-lancedb/issues"
+
+[build-system]
+requires = ["uv_build>=0.9.21,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "W"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+pythonpath = ["src"]

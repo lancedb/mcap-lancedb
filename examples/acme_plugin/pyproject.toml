@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "acme-lance-plugin"
+version = "0.1.0"
+description = "Example mcap-lancedb builder plug-in adding an acme.SteeringSnapshot typed column"
+requires-python = ">=3.11"
+dependencies = ["pyarrow", "mcap-lancedb"]
+
+# This is the contract: a customer registers their builder loader under
+# the `mcap_lancedb.builders` group. `demo ingest` discovers it and grows
+# the wide table with the plug-in's typed column(s).
+[project.entry-points."mcap_lancedb.builders"]
+acme = "acme_lance_plugin:builders"
+
+[tool.hatch.build.targets.wheel]
+# Single-module package — ship the one file.
+include = ["acme_lance_plugin.py"]
