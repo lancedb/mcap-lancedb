@@ -1,0 +1,31 @@
+site_name: mcap-lancedb
+site_description: Ingest MCAP and ROS bag files into LanceDB-ready Lance datasets.
+site_url: https://lancedb.github.io/mcap-lancedb/
+repo_url: https://github.com/lancedb/mcap-lancedb
+repo_name: lancedb/mcap-lancedb
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.instant
+    - content.code.copy
+
+nav:
+  - Overview: index.md
+  - Quickstart: quickstart.md
+  - Ingest: ingest.md
+  - Schema: schema.md
+  - Training: training.md
+  - Plugins: plugins.md
+  - Agent Guide: agent-guide.md
+  - Release: release.md
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.inlinehilite

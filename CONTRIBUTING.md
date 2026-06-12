@@ -22,6 +22,7 @@ uv sync --extra dev
 ```bash
 uv run ruff check src tests
 uv run pytest -q
+uv run mkdocs build --strict
 uv build
 uv run twine check dist/*
 ```
@@ -62,5 +63,6 @@ tests/                   # standalone package smoke tests
 1. Update `version` in `pyproject.toml`.
 2. Run `uv run ruff check src tests`.
 3. Run `uv run pytest -q`.
-4. Run `uv run scripts/release.sh --build-only`.
-5. Tag after publish: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. Run `uv run mkdocs build --strict`.
+5. Run `uv run scripts/release.sh --build-only`.
+6. Tag after publish: `git tag vX.Y.Z && git push origin vX.Y.Z`.

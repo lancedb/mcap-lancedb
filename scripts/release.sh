@@ -51,6 +51,9 @@ python -m ruff check src tests
 echo "==> Running tests"
 python -m pytest -q
 
+echo "==> Building docs"
+python -m mkdocs build --strict
+
 echo "==> Cleaning build artifacts"
 rm -rf dist/ build/ *.egg-info src/*.egg-info
 
